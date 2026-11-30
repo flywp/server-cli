@@ -20,6 +20,7 @@ func TestNativeSites(t *testing.T) {
 	srv.cgroupAt(slice("7"), 1000000, 300<<20, 100<<20)
 	srv.cgroupAt(slice("8"), 1, 1, 0) // its home is not in the server user's home
 	srv.cgroupAt(slice("9"), 1, 1, 0) // no user
+	srv.write("etc/nginx/flywp/listen.conf", "listen 80;\n")
 	c := sitesCollector(t, srv, nil)
 	c.docker = dockerapi.New("/nonexistent/docker.sock") // no Docker on a native server
 	base := time.Now().Add(time.Second)
@@ -59,5 +60,21 @@ func TestNativeRuntimeInStatus(t *testing.T) {
 	srv.write("etc/nginx/flywp/listen.conf", "listen 80;\n")
 	if got := c.Status(t.Context()).Runtime; got != "native" {
 		t.Errorf("runtime = %q, want native", got)
+	}
+}
+
+func TestNativeSitesWithNoSiteRunning(t *testing.T) {
+	srv := newServer(t)
+	srv.write("etc/nginx/flywp/listen.conf", "listen 80;\n")
+	srv.write("sys/fs/cgroup/cgroup.controllers", "cpu memory\n")
+	c := sitesCollector(t, srv, nil)
+	c.docker = dockerapi.New("/nonexistent/docker.sock")
+
+	s, err := c.Sample(time.Now().Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Sites == nil || len(s.Sites) != 0 {
+		t.Errorf("sites = %v, want an empty list: a native server with no running site has no site, it is not unknown", s.Sites)
 	}
 }

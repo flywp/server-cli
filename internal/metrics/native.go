@@ -3,6 +3,8 @@ package metrics
 import (
 	"bufio"
 	"bytes"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,12 +19,27 @@ import (
 // runs of the site user site_<id> (contract v0.7.0).
 const nativeSitesSlice = "sys/fs/cgroup/flywp.slice/flywp-site.slice"
 
+// isNative tells a native server: the FlyWP nginx folder exists and Docker is
+// not installed. The CLI uses the same rule (internal/native.Detect).
+func (c *Collector) isNative() bool {
+	if _, err := os.Stat(c.file("etc/nginx/flywp")); err != nil {
+		return false
+	}
+	_, err := os.Stat(c.file("usr/bin/dockerd"))
+	return err != nil
+}
+
 // nativeSites measures each site slice of a native server at the tick cur,
 // read at readAt. A site is the folder in the home folder of the server user
 // that is the home of its site user, so its directory is the same as on
 // Docker. A slice whose user has no such home is left out.
 func (c *Collector) nativeSites(cur reading, readAt time.Time) []wire.Site {
+	// systemd removes the parent slice when no site runs (all asleep, or none yet): no site, not "not known".
 	entries, err := os.ReadDir(c.file(nativeSitesSlice))
+	if errors.Is(err, fs.ErrNotExist) {
+		c.prevContainers = nil
+		return []wire.Site{}
+	}
 	if err != nil {
 		c.log.Debug("listing the site slices", "error", err)
 		return nil

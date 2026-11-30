@@ -383,7 +383,7 @@ func (c *Collector) Status(ctx context.Context) wire.Status {
 
 	s.DockerStatus, s.DockerVersion = c.dockerStatus(ctx)
 	s.Runtime = wire.RuntimeDocker
-	if _, err := os.Stat(c.file("etc/nginx/flywp")); err == nil && (s.DockerStatus == nil || *s.DockerStatus == wire.DockerNotInstalled) {
+	if c.isNative() {
 		s.Runtime = wire.RuntimeNative
 	}
 
