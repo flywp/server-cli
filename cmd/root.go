@@ -9,6 +9,7 @@ import (
 
 	"github.com/fatih/color"
 	"github.com/flywp/server-cli/internal/docker"
+	"github.com/flywp/server-cli/internal/native"
 	"github.com/spf13/cobra"
 )
 
@@ -21,6 +22,14 @@ var rootCmd = &cobra.Command{
 	SilenceErrors: true,
 	SilenceUsage:  true,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+		// A native server has no Docker. Its site commands run as root, to act as the site user.
+		if native.Detect() {
+			if cmd.Annotations[requiresAnnotation] == "docker" && !nativeCommands[cmd.CommandPath()] {
+				return fmt.Errorf("%s: %w", cmd.CommandPath(), native.ErrNotAvailable)
+			}
+			return nil
+		}
+
 		if cmd.Name() != "update" && os.Geteuid() == 0 {
 			return fmt.Errorf("you should not run this command as root")
 		}
@@ -32,6 +41,9 @@ var rootCmd = &cobra.Command{
 		return nil
 	},
 }
+
+// nativeCommands are the Docker commands that have a native version.
+var nativeCommands = map[string]bool{"fly wp": true, "fly restart": true, "fly logs": true}
 
 // requiresAnnotation names what a command needs to run. The root command
 // checks it before the command runs.

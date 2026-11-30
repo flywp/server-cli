@@ -3,9 +3,12 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"slices"
 
 	"github.com/flywp/server-cli/internal/docker"
+	"github.com/flywp/server-cli/internal/native"
 	"github.com/flywp/server-cli/internal/utils"
 	"github.com/spf13/cobra"
 )
@@ -48,6 +51,10 @@ To pass a flag as the first argument, put -- before it:
 
   fly wp -- --info`,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if native.Detect() {
+			return runNative("wp", func(site native.Site) []string { return site.WPCommand(args) })
+		}
+
 		composePath, err := siteComposePath()
 		if err != nil {
 			return err
@@ -97,6 +104,10 @@ var restartCmd = &cobra.Command{
 	Long:  "Restart the Docker containers for the site. Optionally, specify a container to restart only that container.",
 	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if native.Detect() {
+			return runNative("restart", func(site native.Site) []string { return site.RestartCommand() })
+		}
+
 		composePath, err := siteComposePath()
 		if err != nil {
 			return err
@@ -165,6 +176,21 @@ var logsCmd = &cobra.Command{
 	Short: "Show logs of the Docker container",
 	Long:  `Show logs of Docker container(s). If no container is specified, it shows logs for all containers.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if native.Detect() {
+			site, err := native.FindSite(domain, mustGetwd())
+			if err != nil {
+				return err
+			}
+			tailArgs := []string{"-n", "100"}
+			if logsTail != "" {
+				tailArgs = []string{"-n", logsTail}
+			}
+			if logsFollow {
+				tailArgs = append(tailArgs, "-F")
+			}
+			return run(append(append([]string{"tail"}, tailArgs...), site.LogFiles()...))
+		}
+
 		composePath, err := siteComposePath()
 		if err != nil {
 			return err
@@ -200,4 +226,31 @@ func init() {
 	rootCmd.AddCommand(execCmd)
 	rootCmd.AddCommand(logsCmd)
 	requireDocker(wpCmd, startCmd, stopCmd, restartCmd, execCmd, logsCmd)
+}
+
+// runNative finds the native site, checks root and runs the command that build makes for it.
+func runNative(name string, build func(native.Site) []string) error {
+	if err := native.RequireRoot(name); err != nil {
+		return err
+	}
+	site, err := native.FindSite(domain, mustGetwd())
+	if err != nil {
+		return err
+	}
+	return run(build(site))
+}
+
+// run runs a command with the terminal of fly.
+func run(command []string) error {
+	c := exec.Command(command[0], command[1:]...)
+	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return c.Run()
+}
+
+func mustGetwd() string {
+	dir, err := os.Getwd()
+	if err != nil {
+		return "/"
+	}
+	return dir
 }
