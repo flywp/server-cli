@@ -52,7 +52,7 @@ To pass a flag as the first argument, put -- before it:
   fly wp -- --info`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if native.Detect() {
-			return runNative("wp", func(site native.Site) []string { return site.WPCommand(args) })
+			return runNative("wp", func(site native.Site) []string { return site.WPCommand(args, isTerminal()) })
 		}
 
 		composePath, err := siteComposePath()
@@ -105,6 +105,9 @@ var restartCmd = &cobra.Command{
 	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if native.Detect() {
+			if len(args) > 0 {
+				return fmt.Errorf("a native site has no containers: fly restart reloads the PHP of the site")
+			}
 			return runNative("restart", func(site native.Site) []string { return site.RestartCommand() })
 		}
 
@@ -177,18 +180,22 @@ var logsCmd = &cobra.Command{
 	Long:  `Show logs of Docker container(s). If no container is specified, it shows logs for all containers.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if native.Detect() {
+			if err := native.RequireRoot("logs"); err != nil {
+				return err
+			}
 			site, err := native.FindSite(domain, mustGetwd())
 			if err != nil {
 				return err
 			}
-			tailArgs := []string{"-n", "100"}
+			lines := "100"
 			if logsTail != "" {
-				tailArgs = []string{"-n", logsTail}
+				lines = logsTail
 			}
-			if logsFollow {
-				tailArgs = append(tailArgs, "-F")
-			}
-			return run(append(append([]string{"tail"}, tailArgs...), site.LogFiles()...))
+			command := site.LogCommand(lines, logsFollow)
+			c := exec.Command(command[0], command[1:]...)
+			// A log line is site data: no escape sequence reaches the terminal of root.
+			c.Stdout, c.Stderr = native.PrintableWriter(os.Stdout), native.PrintableWriter(os.Stderr)
+			return c.Run()
 		}
 
 		composePath, err := siteComposePath()
@@ -253,4 +260,10 @@ func mustGetwd() string {
 		return "/"
 	}
 	return dir
+}
+
+// isTerminal tells whether fly runs in a terminal.
+func isTerminal() bool {
+	info, err := os.Stdin.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }

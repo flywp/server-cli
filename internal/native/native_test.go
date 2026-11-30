@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -19,6 +20,9 @@ func fakeServer(t *testing.T) string {
 	}
 	vhost := "server {\n    listen 80;\n    server_name shop.example www.shop.example;\n}\n"
 	if err := os.WriteFile(filepath.Join(root, "etc/nginx/sites-enabled/site_7.conf"), []byte(vhost), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "etc/passwd"), []byte("site_7:x:1001:1001::/home/fly/shop.example:/bin/bash\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	siteOf = func(folder string) (Site, error) {
@@ -56,24 +60,42 @@ func TestFindSite(t *testing.T) {
 
 func TestCommands(t *testing.T) {
 	site := Site{Dir: "/home/fly/shop.example", User: "site_7", ID: 7}
+	prefix := []string{"systemd-run", "--quiet", "--pty", "--wait", "--collect", "--expand-environment=no", "--slice=flywp-site-7.slice", "--uid=site_7", "--gid=site_7", "--working-directory=/home/fly/shop.example/app", "--setenv=HOME=/home/fly/shop.example", "--setenv=PATH=/usr/local/lib/flywp/sites/site_7:/usr/local/bin:/usr/bin:/bin"}
 
-	want := []string{"runuser", "-u", "site_7", "--", "/usr/local/lib/flywp/sites/site_7/php", "/usr/local/bin/wp", "--path=/home/fly/shop.example/app/public", "plugin", "list"}
-	if got := site.WPCommand([]string{"plugin", "list"}); !slices.Equal(got, want) {
-		t.Errorf("WPCommand = %v", got)
+	if got := site.WPCommand([]string{"plugin", "list"}, true); !slices.Equal(got, append(slices.Clone(prefix), "wp", "--path=/home/fly/shop.example/app/public", "plugin", "list")) {
+		t.Errorf("WPCommand in a terminal = %v", got)
+	}
+	if got := site.WPCommand(nil, false); got[2] != "--pipe" {
+		t.Errorf("WPCommand without a terminal uses %s, want --pipe", got[2])
 	}
 	if got := site.RestartCommand(); !slices.Equal(got, []string{"systemctl", "reload", "flywp-site-7-php.service"}) {
 		t.Errorf("RestartCommand = %v", got)
+	}
+	if got := site.LogCommand("5", true); !slices.Contains(got, "--uid=site_7") || !slices.Contains(got, "-F") {
+		t.Errorf("LogCommand = %v, want tail as the site user", got)
+	}
+}
+
+func TestPrintableWriter(t *testing.T) {
+	var b strings.Builder
+	_, _ = PrintableWriter(&b).Write([]byte("ok\x1b[2J\tline\n"))
+	if b.String() != "ok?[2J\tline\n" {
+		t.Errorf("PrintableWriter = %q", b.String())
 	}
 }
 
 func TestDetect(t *testing.T) {
 	fakeServer(t)
-	t.Setenv("PATH", t.TempDir()) // no docker
 	if !Detect() {
 		t.Error("a server with /etc/nginx/flywp and no docker is native")
 	}
-	Root = t.TempDir()
+	if err := os.MkdirAll(filepath.Join(Root, "usr/bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(Root, "usr/bin/dockerd"), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if Detect() {
-		t.Error("a server without /etc/nginx/flywp is not native")
+		t.Error("a server with dockerd is not native")
 	}
 }

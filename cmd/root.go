@@ -27,7 +27,10 @@ var rootCmd = &cobra.Command{
 			if cmd.Annotations[requiresAnnotation] == "docker" && !nativeCommands[cmd.CommandPath()] {
 				return fmt.Errorf("%s: %w", cmd.CommandPath(), native.ErrNotAvailable)
 			}
-			return nil
+			// Only the site commands and the status run as root on native; the others keep the rule below.
+			if nativeCommands[cmd.CommandPath()] || cmd.CommandPath() == "fly status" {
+				return nil
+			}
 		}
 
 		if cmd.Name() != "update" && os.Geteuid() == 0 {

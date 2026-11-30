@@ -7,9 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -32,12 +32,12 @@ type Site struct {
 func path(parts ...string) string { return filepath.Join(append([]string{Root}, parts...)...) }
 
 // Detect tells whether this is a native server: the FlyWP nginx folder exists
-// and Docker is not installed.
+// and Docker is not installed (the same rule as the agent's runtime).
 func Detect() bool {
 	if _, err := os.Stat(path("etc/nginx/flywp")); err != nil {
 		return false
 	}
-	_, err := exec.LookPath("docker")
+	_, err := os.Stat(path("usr/bin/dockerd"))
 	return err != nil
 }
 
@@ -70,9 +70,8 @@ func FindSite(domain, dir string) (Site, error) {
 	return Site{}, errors.New("you are not inside a site folder; run it from /home/fly/<domain> or give --domain")
 }
 
-// folderOfAlias reads the server_name lines of the native vhosts
-// (/etc/nginx/sites-enabled/site_<id>.conf) and returns the folder of the site
-// that serves the domain.
+// folderOfAlias finds the site whose nginx vhost (/etc/nginx/sites-enabled/site_<id>.conf) serves
+// the domain in a server_name line, and returns the home folder of that site user.
 func folderOfAlias(domain string) (string, bool) {
 	files, _ := filepath.Glob(path("etc/nginx/sites-enabled/site_*.conf"))
 	for _, f := range files {
@@ -80,32 +79,65 @@ func folderOfAlias(domain string) (string, bool) {
 		if err != nil {
 			continue
 		}
-		var primary string
-		found := false
 		for _, line := range strings.Split(string(data), "\n") {
-			fields := strings.Fields(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(line), ";")))
-			if len(fields) < 2 || fields[0] != "server_name" {
+			fields := strings.Fields(strings.TrimSuffix(strings.TrimSpace(line), ";"))
+			if len(fields) < 2 || fields[0] != "server_name" || !slices.Contains(fields[1:], domain) {
 				continue
 			}
-			if primary == "" {
-				primary = fields[1]
+			if home, ok := homeOf(strings.TrimSuffix(filepath.Base(f), ".conf")); ok {
+				return home, true
 			}
-			for _, name := range fields[1:] {
-				if name == domain {
-					found = true
-				}
-			}
-		}
-		if found && primary != "" {
-			return filepath.Join(path(Home), primary), true
 		}
 	}
 	return "", false
 }
 
-// WPCommand runs WP-CLI as the site user with the PHP version of the site.
-func (s Site) WPCommand(args []string) []string {
-	return append([]string{"runuser", "-u", s.User, "--", "/usr/local/lib/flywp/sites/" + s.User + "/php", "/usr/local/bin/wp", "--path=" + filepath.Join(s.Dir, "app", "public")}, args...)
+// homeOf reads the home folder of a site user from /etc/passwd.
+func homeOf(name string) (string, bool) {
+	data, err := os.ReadFile(path("etc/passwd"))
+	if err != nil {
+		return "", false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Split(line, ":")
+		if len(fields) >= 6 && fields[0] == name {
+			return path(strings.TrimPrefix(fields[5], "/")), true
+		}
+	}
+	return "", false
+}
+
+// WPCommand runs WP-CLI as the site user in the site slice, as the app does (Site::siteExec): the site
+// limits hold and the agent counts it. A terminal gets its own pty (--pty), never root's: site code
+// cannot type into the shell of the caller. Without a terminal the output goes through pipes.
+func (s Site) WPCommand(args []string, terminal bool) []string {
+	io := "--pipe"
+	if terminal {
+		io = "--pty"
+	}
+	return append(append(s.runAsSite(io), "wp", "--path="+filepath.Join(s.Dir, "app", "public")), args...)
+}
+
+// runAsSite is the systemd-run prefix that runs a command as the site user in its slice.
+func (s Site) runAsSite(io string) []string {
+	return []string{
+		"systemd-run", "--quiet", io, "--wait", "--collect", "--expand-environment=no",
+		fmt.Sprintf("--slice=flywp-site-%d.slice", s.ID),
+		"--uid=" + s.User, "--gid=" + s.User,
+		"--working-directory=" + filepath.Join(s.Dir, "app"),
+		"--setenv=HOME=" + s.Dir,
+		"--setenv=PATH=/usr/local/lib/flywp/sites/" + s.User + ":/usr/local/bin:/usr/bin:/bin",
+	}
+}
+
+// LogCommand follows the logs of the site as the site user: a link in the site's own logs folder
+// cannot make root read another file.
+func (s Site) LogCommand(lines string, follow bool) []string {
+	command := append(s.runAsSite("--pipe"), "tail", "-n", lines)
+	if follow {
+		command = append(command, "-F")
+	}
+	return append(command, s.LogFiles()...)
 }
 
 // RestartCommand reloads the PHP-FPM master of the site: running requests end,
