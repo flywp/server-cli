@@ -382,6 +382,10 @@ func (c *Collector) Status(ctx context.Context) wire.Status {
 	}
 
 	s.DockerStatus, s.DockerVersion = c.dockerStatus(ctx)
+	s.Runtime = wire.RuntimeDocker
+	if _, err := os.Stat(c.file("etc/nginx/flywp")); err == nil && (s.DockerStatus == nil || *s.DockerStatus == wire.DockerNotInstalled) {
+		s.Runtime = wire.RuntimeNative
+	}
 
 	// Without any count, the counts are not known: null, not a false 0.
 	if c.updatesKnown {

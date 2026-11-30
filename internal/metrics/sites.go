@@ -72,6 +72,9 @@ func (c *Collector) sites(ctx context.Context, cur reading, readAt time.Time) []
 		// cgroup v1, or no cgroups: the agent reads only cgroup v2.
 		return nil
 	}
+	if _, err := os.Stat(c.file(nativeSitesSlice)); err == nil {
+		return c.nativeSites(cur, readAt)
+	}
 	containers, err := c.docker.Containers(ctx)
 	if err != nil {
 		c.log.Debug("listing the containers", "error", err)
