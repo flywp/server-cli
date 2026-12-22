@@ -4,11 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
 	"github.com/fatih/color"
 	"github.com/flywp/server-cli/internal/docker"
+	"github.com/flywp/server-cli/internal/native"
 	"github.com/spf13/cobra"
 )
 
@@ -16,6 +18,19 @@ var statusCmd = &cobra.Command{
 	Use:   "status",
 	Short: "Check the status of all services",
 	Run: func(cmd *cobra.Command, args []string) {
+		if native.Detect() {
+			color.Green("Native server: no Docker")
+			for _, unit := range native.StatusUnits {
+				state, _ := exec.Command("systemctl", "is-active", unit).Output()
+				if s := strings.TrimSpace(string(state)); s == "active" {
+					color.Green("%s is active", unit)
+				} else {
+					color.Red("%s is %s", unit, s)
+				}
+			}
+			return
+		}
+
 		homeDir := "/home/fly"
 
 		// check if .fly directory exists
