@@ -124,6 +124,8 @@ func (s Site) runAsSite(io string) []string {
 		"systemd-run", "--quiet", io, "--wait", "--collect", "--expand-environment=no",
 		fmt.Sprintf("--slice=flywp-site-%d.slice", s.ID),
 		"--uid=" + s.User, "--gid=" + s.User,
+		// Each site has its own /tmp. The folder of the server is shared, and holds files of other users.
+		"--property=BindPaths=/var/lib/flywp/tmp/" + s.User + ":/tmp",
 		"--working-directory=" + filepath.Join(s.Dir, "app"),
 		"--setenv=HOME=" + s.Dir,
 		"--setenv=PATH=/usr/local/lib/flywp/sites/" + s.User + ":/usr/local/bin:/usr/bin:/bin",
@@ -146,10 +148,15 @@ func (s Site) RestartCommand() []string {
 	return []string{"systemctl", "reload", fmt.Sprintf("flywp-site-%d-php.service", s.ID)}
 }
 
-// LogFiles are the nginx and PHP logs of the site.
+// LogFiles are the nginx and PHP logs of the site. Root owns the folder of the nginx logs, and the
+// group of the site reads it.
 func (s Site) LogFiles() []string {
-	files, _ := filepath.Glob(filepath.Join(s.Dir, "logs", "nginx", "*.log"))
-	return append(files, filepath.Join(s.Dir, "logs", "php", "error.log"))
+	nginx := filepath.Join("/var/log/nginx/sites", s.User)
+	return []string{
+		filepath.Join(nginx, "access.log"),
+		filepath.Join(nginx, "error.log"),
+		filepath.Join(s.Dir, "logs", "php", "error.log"),
+	}
 }
 
 // StatusUnits are the host services of a native server.

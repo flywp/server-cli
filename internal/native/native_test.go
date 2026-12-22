@@ -60,7 +60,7 @@ func TestFindSite(t *testing.T) {
 
 func TestCommands(t *testing.T) {
 	site := Site{Dir: "/home/fly/shop.example", User: "site_7", ID: 7}
-	prefix := []string{"systemd-run", "--quiet", "--pty", "--wait", "--collect", "--expand-environment=no", "--slice=flywp-site-7.slice", "--uid=site_7", "--gid=site_7", "--working-directory=/home/fly/shop.example/app", "--setenv=HOME=/home/fly/shop.example", "--setenv=PATH=/usr/local/lib/flywp/sites/site_7:/usr/local/bin:/usr/bin:/bin"}
+	prefix := []string{"systemd-run", "--quiet", "--pty", "--wait", "--collect", "--expand-environment=no", "--slice=flywp-site-7.slice", "--uid=site_7", "--gid=site_7", "--property=BindPaths=/var/lib/flywp/tmp/site_7:/tmp", "--working-directory=/home/fly/shop.example/app", "--setenv=HOME=/home/fly/shop.example", "--setenv=PATH=/usr/local/lib/flywp/sites/site_7:/usr/local/bin:/usr/bin:/bin"}
 
 	if got := site.WPCommand([]string{"plugin", "list"}, true); !slices.Equal(got, append(slices.Clone(prefix), "wp", "--path=/home/fly/shop.example/app/public", "plugin", "list")) {
 		t.Errorf("WPCommand in a terminal = %v", got)
@@ -71,8 +71,9 @@ func TestCommands(t *testing.T) {
 	if got := site.RestartCommand(); !slices.Equal(got, []string{"systemctl", "reload", "flywp-site-7-php.service"}) {
 		t.Errorf("RestartCommand = %v", got)
 	}
-	if got := site.LogCommand("5", true); !slices.Contains(got, "--uid=site_7") || !slices.Contains(got, "-F") {
-		t.Errorf("LogCommand = %v, want tail as the site user", got)
+	logs := []string{"tail", "-n", "5", "-F", "/var/log/nginx/sites/site_7/access.log", "/var/log/nginx/sites/site_7/error.log", "/home/fly/shop.example/logs/php/error.log"}
+	if got := site.LogCommand("5", true); !slices.Contains(got, "--uid=site_7") || !slices.Equal(got[len(got)-len(logs):], logs) {
+		t.Errorf("LogCommand = %v, want %v as the site user", got, logs)
 	}
 }
 
