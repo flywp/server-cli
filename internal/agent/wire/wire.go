@@ -1,5 +1,5 @@
 // Package wire holds the JSON bodies of the FlyWP monitoring agent contract
-// v0.6.0: the requests that the agent sends and the replies that it reads.
+// v0.7.0: the requests that the agent sends and the replies that it reads.
 package wire
 
 import (
@@ -34,7 +34,17 @@ type Status struct {
 	CPUCount      *int    `json:"cpu_count"`
 	DockerStatus  *string `json:"docker_status"`
 	DockerVersion *string `json:"docker_version"`
+
+	// Runtime is how the server runs its sites: RuntimeNative (systemd site
+	// slices, no Docker) or RuntimeDocker (contract v0.7.0).
+	Runtime string `json:"runtime"`
 }
+
+// The values of Status.Runtime.
+const (
+	RuntimeDocker = "docker"
+	RuntimeNative = "native"
+)
 
 // The values of Status.DockerStatus.
 const (

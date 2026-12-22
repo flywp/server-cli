@@ -64,11 +64,15 @@ average of the minute hides.
 
 With the samples, the agent sends the **status** of the server: restart needed, waiting updates
 (and security updates), OS, kernel, uptime, architecture, CPU count, Docker state (`running`,
-`not_running`, `not_installed`) and Docker version.
+`not_running`, `not_installed`), Docker version and runtime (`docker`, or `native` when
+`/etc/nginx/flywp` exists and Docker is not installed).
 
 ### Sites
 
 A site is a Docker Compose project whose folder is directly in the home folder of the server user.
+On a native server (no Docker), a site is the systemd slice `flywp-site-<id>.slice`: its folder is
+the home of the site user `site_<id>`, directly in the home folder of the server user. The slice
+holds the PHP-FPM master and the WP-Cron runs of the site.
 For each site, the agent sends:
 
 - **CPU:** the CPU time of its containers in the minute, as a share of all CPUs.
