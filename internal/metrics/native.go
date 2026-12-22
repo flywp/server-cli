@@ -19,6 +19,13 @@ import (
 // runs of the site user site_<id> (contract v0.7.0).
 const nativeSitesSlice = "sys/fs/cgroup/flywp.slice/flywp-site.slice"
 
+// sharedDirectory is the item of the services that all sites share, as the
+// project in ~/.fly on a Docker server.
+const sharedDirectory = ".fly"
+
+// nativeSharedServices are the systemd services in that item on a native server.
+var nativeSharedServices = []string{"mysql.service", "redis-server.service", "nginx.service"}
+
 // isNative tells a native server: the FlyWP nginx folder exists and Docker is
 // not installed. The CLI uses the same rule (internal/native.Detect).
 func (c *Collector) isNative() bool {
@@ -32,15 +39,12 @@ func (c *Collector) isNative() bool {
 // nativeSites measures each site slice of a native server at the tick cur,
 // read at readAt. A site is the folder in the home folder of the server user
 // that is the home of its site user, so its directory is the same as on
-// Docker. A slice whose user has no such home is left out.
+// Docker. A slice whose user has no such home is left out. The last item is the
+// sum of the shared services (MySQL, Redis and nginx).
 func (c *Collector) nativeSites(cur reading, readAt time.Time) []wire.Site {
 	// systemd removes the parent slice when no site runs (all asleep, or none yet): no site, not "not known".
 	entries, err := os.ReadDir(c.file(nativeSitesSlice))
-	if errors.Is(err, fs.ErrNotExist) {
-		c.prevContainers = nil
-		return []wire.Site{}
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		c.log.Debug("listing the site slices", "error", err)
 		return nil
 	}
@@ -55,6 +59,40 @@ func (c *Collector) nativeSites(cur reading, readAt time.Time) []wire.Site {
 
 	out := []wire.Site{}
 	folders := map[string]string{}
+	// add adds the CPU and memory of one cgroup to site, and tells if it read any of the two.
+	add := func(site *wire.Site, key, cg string) bool {
+		usec, cpuReadErr := parseFile(c, filepath.Join(cg, "cpu.stat"), parseCPUStat)
+		if cpuReadErr == nil {
+			cgID := fileID(c.file(cg))
+			now.usage[key] = containerUsage{project: site.Directory, usec: usec, cgroup: cgID}
+			if old, ok := prev.lookup(key); usable && ok && old.cgroup == cgID && usec >= old.usec && cpuErr == nil {
+				us := float64(at.Sub(prev.at).Microseconds()) * float64(cpus)
+				v := float64(usec-old.usec) / us * 100
+				if site.CPUPercent != nil {
+					v += *site.CPUPercent
+				}
+				v = min(v, 100)
+				site.CPUPercent = &v
+			}
+		}
+		mem, memErr := c.containerMemory(cg)
+		if memErr == nil {
+			if site.MemoryUsedBytes != nil {
+				mem += *site.MemoryUsedBytes
+			}
+			site.MemoryUsedBytes = &mem
+		}
+		return cpuReadErr == nil || memErr == nil
+	}
+	finish := func(site wire.Site) {
+		if d, ok := disk[site.Directory]; ok {
+			site.DiskUsedBytes = &d.used
+			site.FilesBytes = d.own
+		}
+		out = append(out, site)
+		folders[site.Directory] = filepath.Join(c.home, site.Directory)
+	}
+
 	for _, e := range entries {
 		id, ok := strings.CutPrefix(e.Name(), "flywp-site-")
 		id, ok2 := strings.CutSuffix(id, ".slice")
@@ -66,27 +104,18 @@ func (c *Collector) nativeSites(cur reading, readAt time.Time) []wire.Site {
 			continue
 		}
 		site := wire.Site{Directory: name}
-		cg := filepath.Join(nativeSitesSlice, e.Name())
-		if usec, err := parseFile(c, filepath.Join(cg, "cpu.stat"), parseCPUStat); err == nil {
-			key := "native:" + id
-			cgID := fileID(c.file(cg))
-			now.usage[key] = containerUsage{project: name, usec: usec, cgroup: cgID}
-			if old, ok := prev.lookup(key); usable && ok && old.cgroup == cgID && usec >= old.usec && cpuErr == nil {
-				us := float64(at.Sub(prev.at).Microseconds()) * float64(cpus)
-				v := min(float64(usec-old.usec)/us*100, 100)
-				site.CPUPercent = &v
-			}
-		}
-		if mem, err := c.containerMemory(cg); err == nil {
-			site.MemoryUsedBytes = &mem
-		}
-		if d, ok := disk[name]; ok {
-			site.DiskUsedBytes = &d.used
-			site.FilesBytes = d.own
-		}
-		out = append(out, site)
-		folders[name] = filepath.Join(c.home, name)
+		add(&site, "native:"+id, filepath.Join(nativeSitesSlice, e.Name()))
+		finish(site)
 	}
+
+	shared, found := wire.Site{Directory: sharedDirectory}, false
+	for _, service := range nativeSharedServices {
+		found = add(&shared, "native:"+service, filepath.Join("sys/fs/cgroup/system.slice", service)) || found
+	}
+	if found {
+		finish(shared)
+	}
+
 	c.prevContainers = &now
 	slices.SortFunc(out, func(a, b wire.Site) int { return strings.Compare(a.Directory, b.Directory) })
 	c.walker.start(folders, c.log)

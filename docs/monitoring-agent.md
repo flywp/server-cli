@@ -72,7 +72,8 @@ With the samples, the agent sends the **status** of the server: restart needed, 
 A site is a Docker Compose project whose folder is directly in the home folder of the server user.
 On a native server (no Docker), a site is the systemd slice `flywp-site-<id>.slice`: its folder is
 the home of the site user `site_<id>`, directly in the home folder of the server user. The slice
-holds the PHP-FPM master and the WP-Cron runs of the site.
+holds the PHP-FPM master and the WP-Cron runs of the site. The `.fly` item is the sum of the services
+that all sites share: MySQL, Redis and nginx.
 For each site, the agent sends:
 
 - **CPU:** the CPU time of its containers in the minute, as a share of all CPUs.
