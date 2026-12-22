@@ -50,6 +50,45 @@ func TestNativeSites(t *testing.T) {
 	}
 }
 
+func TestNativeSharedServices(t *testing.T) {
+	srv := newServer(t)
+	srv.write("proc/stat", "cpu  1000 0 0 800 0 0 0 0 0 0\ncpu0 1 2 3 4 5 6 7 8 0 0\ncpu1 1 2 3 4 5 6 7 8 0 0\n")
+	srv.write("etc/nginx/flywp/listen.conf", "listen 80;\n")
+	srv.write("sys/fs/cgroup/cgroup.controllers", "cpu memory\n")
+	service := func(name string) string { return filepath.Join("sys/fs/cgroup/system.slice", name+".service") }
+	srv.cgroupAt(service("mysql"), 5000000, 500<<20, 100<<20)
+	srv.cgroupAt(service("redis-server"), 1000000, 20<<20, 0)
+	srv.cgroupAt(service("nginx"), 1000000, 40<<20, 10<<20)
+	srv.cgroupAt(service("cron"), 1000000, 900<<20, 0) // not a shared service of the sites
+	c := sitesCollector(t, srv, nil)
+	c.docker = dockerapi.New("/nonexistent/docker.sock")
+	base := time.Now().Add(time.Second)
+
+	// No site runs: the shared services still show.
+	first, err := c.Sample(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := siteNames(first.Sites); got != "[.fly]" {
+		t.Fatalf("sites = %s, want [.fly]", got)
+	}
+	if m := first.Sites[0].MemoryUsedBytes; m == nil || *m != 450<<20 {
+		t.Errorf("memory = %v, want %d", ptr(m), 450<<20)
+	}
+
+	// One minute: MySQL uses 2.4 s and Redis 1.2 s of 120 s. nginx restarted, so its CPU time starts again.
+	srv.cgroupAt(service("mysql"), 5000000+2400000, 500<<20, 100<<20)
+	srv.cgroupAt(service("redis-server"), 1000000+1200000, 20<<20, 0)
+	srv.cgroupAt(service("nginx"), 1000, 40<<20, 10<<20)
+	s, err := c.Sample(base.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := s.Sites[0].CPUPercent; v == nil || !near(*v, 3) {
+		t.Errorf("cpu = %v, want 3", ptr(v))
+	}
+}
+
 func TestNativeRuntimeInStatus(t *testing.T) {
 	srv := newServer(t)
 	c := srv.collector(t.TempDir())
